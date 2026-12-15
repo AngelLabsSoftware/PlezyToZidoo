@@ -64,11 +64,31 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-gradle-
 
+    # Maven Central occasionally returns 429 (Too Many Requests) while resolving
+    # plugin classpath deps (e.g. gson via foojay-resolver). Retry transient fetch fails.
     - name: Run Unit Tests
-      run: ./gradlew testDebugUnitTest
+      run: |
+        set -euo pipefail
+        for attempt in 1 2 3; do
+          if ./gradlew testDebugUnitTest --no-daemon; then
+            exit 0
+          fi
+          echo "::warning::gradle testDebugUnitTest failed (attempt ${attempt}/3); retrying after backoff"
+          sleep $((attempt * 20))
+        done
+        exit 1
 
     - name: Run Lint
-      run: ./gradlew lintDebug
+      run: |
+        set -euo pipefail
+        for attempt in 1 2 3; do
+          if ./gradlew lintDebug --no-daemon; then
+            exit 0
+          fi
+          echo "::warning::gradle lintDebug failed (attempt ${attempt}/3); retrying after backoff"
+          sleep $((attempt * 20))
+        done
+        exit 1
 
     - name: Require PP2Z signing secrets
       env:
@@ -111,13 +131,22 @@ jobs:
         echo "APK will be named: $APK_NAME"
 
     - name: Build signed Release APK
-      run: ./gradlew assembleRelease
       env:
         PP2Z_KEYSTORE_PATH: ${{ runner.temp }}/release.jks
         PP2Z_KEYSTORE_PASSWORD: ${{ secrets.PP2Z_KEYSTORE_PASSWORD }}
         PP2Z_KEY_ALIAS: ${{ secrets.PP2Z_KEY_ALIAS }}
         PP2Z_KEY_PASSWORD: ${{ secrets.PP2Z_KEY_PASSWORD }}
         PP2Z_REQUIRE_RELEASE_SIGNING: "true"
+      run: |
+        set -euo pipefail
+        for attempt in 1 2 3; do
+          if ./gradlew assembleRelease --no-daemon; then
+            exit 0
+          fi
+          echo "::warning::gradle assembleRelease failed (attempt ${attempt}/3); retrying after backoff"
+          sleep $((attempt * 20))
+        done
+        exit 1
 
     - name: Rename, verify signature and durable cert
       run: |

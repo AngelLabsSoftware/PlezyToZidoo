@@ -25,6 +25,14 @@ public class PlaybackScreensaverOverlay {
 
         /** Play — remove overlay and resume Zidoo once (caller issues a single resume). */
         void onDismissAndResume();
+
+        /**
+         * Called on the UI thread immediately before {@link WindowManager#addView}.
+         * Return false to abort a queued show after dismiss / timer reset / resume pending.
+         */
+        default boolean stillEligibleToShow() {
+            return true;
+        }
     }
 
     private static final String TAG = "PlaybackSsOverlay";
@@ -42,6 +50,8 @@ public class PlaybackScreensaverOverlay {
     /** KeyCode whose ACTION_DOWN we already handled; consume matching ACTION_UP. */
     private int handledKeyDown = -1;
     private boolean resumeIssued;
+    /** Prevents dismiss/recreate thrash from key repeats or double DOWN before detach. */
+    private boolean dismissIssued;
 
     public PlaybackScreensaverOverlay(Context context) {
         this.appContext = context.getApplicationContext();
@@ -68,12 +78,19 @@ public class PlaybackScreensaverOverlay {
             if (attached) {
                 return;
             }
+            Listener gate = listener;
+            if (gate != null && !gate.stillEligibleToShow()) {
+                ScreensaverDiag.log("overlay_show_aborted", "reason=not_eligible");
+                return;
+            }
             if (!canDrawOverlays(appContext)) {
                 Log.w(TAG, "Overlay permission missing; not showing playback screensaver");
                 return;
             }
             ensureViews();
+            // Fresh attach after Play cleared resume-pending / idle deadline revalidated.
             resumeIssued = false;
+            dismissIssued = false;
             handledKeyDown = -1;
             try {
                 ScreensaverDiag.init(appContext);
@@ -82,6 +99,11 @@ public class PlaybackScreensaverOverlay {
                         "focusable=true",
                         "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
                 ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_show_display_before");
+                // Re-check after logging in case dismiss raced onto this queue.
+                if (gate != null && !gate.stillEligibleToShow()) {
+                    ScreensaverDiag.log("overlay_show_aborted", "reason=not_eligible_before_attach");
+                    return;
+                }
                 windowManager.addView(root, layoutParams);
                 attached = true;
                 boolean focusOk = root.requestFocus();
@@ -168,6 +190,10 @@ public class PlaybackScreensaverOverlay {
         }
         int action = event.getAction();
         if (action == KeyEvent.ACTION_DOWN) {
+            // Key repeats / held arrow must not thrash dismiss → recreate.
+            if (event.getRepeatCount() > 0) {
+                return true;
+            }
             if (isPlayResumeKey(keyCode)) {
                 handledKeyDown = keyCode;
                 dismissAndResumeOnce();
@@ -190,6 +216,7 @@ public class PlaybackScreensaverOverlay {
                 handledKeyDown = -1;
                 return true;
             }
+            // Pending key-up after dismiss/hide: always consume while we still own the window.
             return true;
         }
         return true;
@@ -240,36 +267,46 @@ public class PlaybackScreensaverOverlay {
         }
     }
 
+    /**
+     * Visible for tests: first DOWN dismisses; repeats and post-dismiss DOWN must not.
+     */
+    static boolean shouldHandleDismissDown(boolean attached, boolean dismissIssued, int repeatCount) {
+        return attached && !dismissIssued && repeatCount == 0;
+    }
+
     private void dismissOnlyOnce() {
-        if (!attached) {
+        if (!shouldHandleDismissDown(attached, dismissIssued, 0)) {
             return;
+        }
+        dismissIssued = true;
+        // Notify listener first so Play resets the idle timer BEFORE hide / poll / queued show.
+        Listener l = listener;
+        if (l != null) {
+            l.onDismissOnly();
         }
         ScreensaverDiag.log("overlay_dismiss_only",
                 "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
         ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_dismiss_only_display");
         hideInternal("dismiss_only");
-        Listener l = listener;
-        if (l != null) {
-            l.onDismissOnly();
-        }
     }
 
     private void dismissAndResumeOnce() {
         if (!attached) {
             return;
         }
-        if (resumeIssued) {
+        if (resumeIssued || dismissIssued) {
             return;
         }
         resumeIssued = true;
-        ScreensaverDiag.log("overlay_dismiss_resume",
-                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
-        ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_dismiss_resume_display");
-        hideInternal("dismiss_resume");
+        dismissIssued = true;
         Listener l = listener;
         if (l != null) {
             l.onDismissAndResume();
         }
+        ScreensaverDiag.log("overlay_dismiss_resume",
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+        ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_dismiss_resume_display");
+        hideInternal("dismiss_resume");
     }
 
     private void hideInternal() {

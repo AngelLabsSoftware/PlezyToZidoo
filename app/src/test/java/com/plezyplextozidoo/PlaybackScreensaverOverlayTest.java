@@ -67,5 +67,18 @@ public class PlaybackScreensaverOverlayTest {
         assertFalse(Play.isZidooPaused(null, "playing", true));
         assertTrue(Play.isZidooPaused(null, null, true));
         assertFalse(Play.isZidooPaused(null, null, false));
+        // status 0 falls through to frozen playhead (do not treat as hard "not paused")
+        assertTrue(Play.isZidooPaused(0, null, true));
+        assertFalse(Play.isZidooPaused(0, null, false));
+    }
+
+    @Test
+    public void dreamGate_logsReasonCallerOnChange() {
+        ZidooPlaybackDreamGate.setSuppressSystemDream(false, "reset", "test");
+        assertFalse(ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+        ZidooPlaybackDreamGate.setSuppressSystemDream(true, "zidoo_launch", "Play.playButton");
+        assertTrue(ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+        ZidooPlaybackDreamGate.setSuppressSystemDream(false, "zidoo_activity_result", "Play.stopProgressPoller");
+        assertFalse(ZidooPlaybackDreamGate.shouldSuppressSystemDream());
     }
 }

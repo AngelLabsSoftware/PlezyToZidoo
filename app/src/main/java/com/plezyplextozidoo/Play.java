@@ -441,7 +441,7 @@ public class Play extends AppCompatActivity
                 + " seekEnd=" + seekEndMs + " duration=" + mediaDuration
                 + "); completing playback explicitly");
         upNextTriggered = true;
-        stopProgressPoller();
+        stopProgressPoller("credits_true_media_end");
         runOnUiThread(() -> {
             try
             {
@@ -474,16 +474,18 @@ public class Play extends AppCompatActivity
                 @Override
                 public void onDismissOnly() {
                     Log.d("Play", "Playback screensaver dismissed (stay paused)");
+                    resetPlaybackScreensaverIdleTimer("overlay_dismiss_only");
                     ScreensaverDiag.log("dismiss_only_callback",
                             "pausedSinceWallMs=" + pausedSinceWallMs,
                             "active=" + zidooPlaybackActive,
                             "pos=" + lastKnownPositionMs,
-                            "note=no_pause_timer_reset");
+                            "note=pause_timer_reset_on_dismiss");
                 }
 
                 @Override
                 public void onDismissAndResume() {
                     Log.d("Play", "Playback screensaver dismissed + resume once");
+                    resetPlaybackScreensaverIdleTimer("overlay_dismiss_resume");
                     ScreensaverDiag.log("dismiss_resume_callback",
                             "pausedSinceWallMs=" + pausedSinceWallMs,
                             "pos=" + lastKnownPositionMs);
@@ -533,14 +535,15 @@ public class Play extends AppCompatActivity
     }
 
     /**
-     * Drive pause-only overlay + DayDream suppression from the Zidoo poller.
-     * Overlay never activates while playing; dream is suppressed for the whole active session.
+     * Drive pause-only overlay from the Zidoo poller.
+     * Overlay never activates while playing.
+     * DreamGate is <em>not</em> toggled here — it stays true for the whole owned native session
+     * (including paused) and clears only on genuine session end (see DreamGate call sites).
      */
     private void updatePlaybackScreensaverFromPoll(boolean sessionActive, boolean paused)
     {
         if (sessionActive)
         {
-            ZidooPlaybackDreamGate.setSuppressSystemDream(true);
             if (paused)
             {
                 long now = System.currentTimeMillis();
@@ -582,9 +585,19 @@ public class Play extends AppCompatActivity
                 ScreensaverDiag.log("pause_timer_reset", "reason=session_inactive");
             }
             pausedSinceWallMs = -1;
-            ZidooPlaybackDreamGate.setSuppressSystemDream(false);
             runOnUiThread(this::hidePlaybackScreensaver);
         }
+    }
+
+    /** Reset pause-idle timer so dismiss does not immediately re-show the overlay. */
+    private void resetPlaybackScreensaverIdleTimer(String reason)
+    {
+        long now = System.currentTimeMillis();
+        ScreensaverDiag.log("pause_timer_reset",
+                "reason=" + reason,
+                "previousPausedSince=" + pausedSinceWallMs,
+                "newPausedSince=" + now);
+        pausedSinceWallMs = now;
     }
 
     private boolean useNewZdiooPlayer()
@@ -892,7 +905,9 @@ public class Play extends AppCompatActivity
     }
 
     /**
-     * Zidoo play-status helpers: treat playing and paused as active; stop/idle as inactive.
+     * Zidoo play-status helpers: treat playing and paused as active.
+     * Explicit stop/idle/end text → inactive. Status code 0 alone is <em>not</em> a hard end when
+     * path+position remain (firmware may report 0 while paused with a frozen playhead).
      * When status is absent, a non-empty path with a position is assumed active.
      */
     static boolean isZidooPlaybackActive(Integer statusCode, String statusText,
@@ -907,16 +922,53 @@ public class Play extends AppCompatActivity
         }
         if (statusCode != null)
         {
-            // Observed Zidoo values: 0=stop/idle, 1=playing, 2=paused (also accept 3=pause variants)
-            if (statusCode == 0) return false;
+            // Observed Zidoo values: 0=stop/idle (ambiguous on some firmwares while paused),
+            // 1=playing, 2=paused (also accept 3=pause variants)
             if (statusCode == 1 || statusCode == 2 || statusCode == 3) return true;
+            if (statusCode == 0)
+            {
+                // Weak signal: keep active only while path+position still present.
+                return hasPosition && path != null && !path.trim().isEmpty();
+            }
         }
         return hasPosition && path != null && !path.trim().isEmpty();
     }
 
     /**
+     * True when a poll is a strong "playback genuinely ended" signal (not pause).
+     * Used to demote sticky session state; DreamGate itself clears only on activity-result /
+     * explicit teardown — see {@link ZidooPlaybackDreamGate}.
+     */
+    static boolean isStrongZidooSessionEnd(Integer statusCode, String statusText,
+            String path, boolean hasPosition)
+    {
+        boolean pathEmpty = path == null || path.trim().isEmpty();
+        if (statusText != null && !statusText.isEmpty())
+        {
+            String s = statusText.trim().toLowerCase(Locale.ENGLISH);
+            if (s.contains("play") || s.contains("pause"))
+            {
+                return false;
+            }
+            if ((s.contains("stop") || s.contains("idle") || s.contains("end"))
+                    && (pathEmpty || !hasPosition))
+            {
+                return true;
+            }
+        }
+        if (statusCode != null && statusCode == 0 && (pathEmpty || !hasPosition))
+        {
+            return true;
+        }
+        return pathEmpty && !hasPosition && statusCode == null
+                && (statusText == null || statusText.isEmpty());
+    }
+
+    /**
      * Prefer explicit status; fall back to unchanged playhead across polls.
      * Used for pause-only playback screensaver activation.
+     * Status code 0 does not force "not paused" — fall through to positionUnchanged so a
+     * frozen playhead during an owned session can still arm the overlay.
      */
     static boolean isZidooPaused(Integer statusCode, String statusText, boolean positionUnchanged)
     {
@@ -931,7 +983,7 @@ public class Play extends AppCompatActivity
         {
             if (statusCode == 2 || statusCode == 3) return true;
             if (statusCode == 1) return false;
-            if (statusCode == 0) return false;
+            // status 0 / other: fall through to frozen-playhead fallback
         }
         return positionUnchanged;
     }
@@ -1121,7 +1173,8 @@ public class Play extends AppCompatActivity
             if(PreferenceManager.getDefaultSharedPreferences(getApplicationContext()).getBoolean("useZidooPlayer", true))
             {
                 awaitingPlaybackResult = true;
-                ZidooPlaybackDreamGate.setSuppressSystemDream(true);
+                ZidooPlaybackDreamGate.setSuppressSystemDream(true,
+                        "zidoo_launch", "Play.playButton");
                 ScreensaverDiag.log("zidoo_launch", "via=play_button",
                         "gate=true",
                         "overlayPerm=" + PlaybackScreensaverOverlay.canDrawOverlays(this));
@@ -1591,24 +1644,53 @@ public class Play extends AppCompatActivity
 
                                     boolean positionUnchanged = isPlayerPaused(lastPollPositionMs, currentPositionMs);
                                     boolean playerPaused = isZidooPaused(statusCode, statusText, positionUnchanged);
-                                    zidooPlaybackActive = isZidooPlaybackActive(statusCode, statusText,
+                                    boolean polledActive = isZidooPlaybackActive(statusCode, statusText,
                                             nowPlayingPath, true);
+                                    boolean strongEnd = isStrongZidooSessionEnd(statusCode, statusText,
+                                            nowPlayingPath, true);
+                                    // Sticky while Zidoo activity result still outstanding: do not demote
+                                    // on weak inactive polls (status 0 / ambiguous) — that cleared DreamGate
+                                    // early and blocked the pause overlay (Adam 2026-12-15 diag).
+                                    if (awaitingPlaybackResult) {
+                                        if (polledActive) {
+                                            zidooPlaybackActive = true;
+                                        } else if (strongEnd) {
+                                            zidooPlaybackActive = false;
+                                        } else {
+                                            zidooPlaybackActive = true;
+                                            ScreensaverDiag.log("zidoo_status_sticky",
+                                                    "code=" + statusCode,
+                                                    "text=" + (statusText != null ? statusText : ""),
+                                                    "pos=" + currentPositionMs,
+                                                    "polledActive=false",
+                                                    "strongEnd=false",
+                                                    "awaiting=true",
+                                                    "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+                                        }
+                                    } else {
+                                        zidooPlaybackActive = polledActive;
+                                    }
                                     boolean overlayUp = playbackScreensaver != null
                                             && playbackScreensaver.isShowing();
-                                    // Throttle noisy poll lines: always around overlay / pause edges.
-                                    if (playerPaused || overlayUp || pausedSinceWallMs >= 0) {
+                                    // Throttle noisy poll lines: always around overlay / pause edges / sticky.
+                                    if (playerPaused || overlayUp || pausedSinceWallMs >= 0
+                                            || !polledActive) {
                                         ScreensaverDiag.log("zidoo_status",
                                                 "code=" + statusCode,
                                                 "text=" + (statusText != null ? statusText : ""),
                                                 "pos=" + currentPositionMs,
                                                 "paused=" + playerPaused,
                                                 "active=" + zidooPlaybackActive,
+                                                "polledActive=" + polledActive,
+                                                "strongEnd=" + strongEnd,
                                                 "posUnchanged=" + positionUnchanged,
                                                 "overlay=" + overlayUp,
+                                                "awaiting=" + awaitingPlaybackResult,
                                                 "pathLen=" + (nowPlayingPath != null
                                                         ? nowPlayingPath.length() : 0),
                                                 "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
                                     }
+                                    // DreamGate is independent; overlay uses sticky zidooPlaybackActive.
                                     updatePlaybackScreensaverFromPoll(zidooPlaybackActive, playerPaused);
 
                                     // Report timeline to Plex ~every 10s
@@ -1684,10 +1766,38 @@ public class Play extends AppCompatActivity
                                     }
 
                                     lastPollPositionMs = currentPositionMs;
-                                } else if (!isZidooPlaybackActive(statusCode, statusText, nowPlayingPath, false)) {
-                                    zidooPlaybackActive = false;
-                                    updatePlaybackScreensaverFromPoll(false, false);
-                                    runOnUiThread(this::removeSkipOverlay);
+                                } else {
+                                    boolean polledActive = isZidooPlaybackActive(statusCode, statusText,
+                                            nowPlayingPath, false);
+                                    boolean strongEnd = isStrongZidooSessionEnd(statusCode, statusText,
+                                            nowPlayingPath, false);
+                                    if (awaitingPlaybackResult && !strongEnd) {
+                                        // No currentPosition but session still owned — keep overlay path alive.
+                                        boolean playerPaused = isZidooPaused(statusCode, statusText,
+                                                pausedSinceWallMs >= 0);
+                                        zidooPlaybackActive = true;
+                                        ScreensaverDiag.log("zidoo_status_no_position",
+                                                "code=" + statusCode,
+                                                "text=" + (statusText != null ? statusText : ""),
+                                                "paused=" + playerPaused,
+                                                "strongEnd=false",
+                                                "awaiting=true",
+                                                "pathLen=" + (nowPlayingPath != null
+                                                        ? nowPlayingPath.length() : 0),
+                                                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+                                        updatePlaybackScreensaverFromPoll(true, playerPaused);
+                                    } else if (!polledActive || strongEnd) {
+                                        zidooPlaybackActive = false;
+                                        ScreensaverDiag.log("zidoo_status_session_end",
+                                                "code=" + statusCode,
+                                                "text=" + (statusText != null ? statusText : ""),
+                                                "polledActive=" + polledActive,
+                                                "strongEnd=" + strongEnd,
+                                                "awaiting=" + awaitingPlaybackResult,
+                                                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+                                        updatePlaybackScreensaverFromPoll(false, false);
+                                        runOnUiThread(this::removeSkipOverlay);
+                                    }
                                 }
                             }
                         }
@@ -1709,7 +1819,7 @@ public class Play extends AppCompatActivity
         resultPositionMs = 0;
         handlingPlaybackResult = true;
         runOnUiThread(() -> {
-            stopProgressPoller();
+            stopProgressPoller("episode_completed");
 
             if (plexRatingKey.isEmpty() || serverUrl.isEmpty() || accessToken.isEmpty()) {
                 handlingPlaybackResult = false;
@@ -1813,6 +1923,10 @@ public class Play extends AppCompatActivity
     }
 
     private void stopProgressPoller() {
+        stopProgressPoller("stopProgressPoller");
+    }
+
+    private void stopProgressPoller(String reason) {
         if (progressPoller != null) {
             progressPoller.shutdownNow();
             progressPoller = null;
@@ -1820,7 +1934,7 @@ public class Play extends AppCompatActivity
         removeSkipOverlay();
         hidePlaybackScreensaver();
         pausedSinceWallMs = -1;
-        ZidooPlaybackDreamGate.setSuppressSystemDream(false);
+        ZidooPlaybackDreamGate.setSuppressSystemDream(false, reason, "Play.stopProgressPoller");
     }
 
     /**
@@ -1935,7 +2049,8 @@ public class Play extends AppCompatActivity
     private void finishWithResult() {
         removeSkipOverlay();
         destroyPlaybackScreensaver();
-        ZidooPlaybackDreamGate.setSuppressSystemDream(false);
+        ZidooPlaybackDreamGate.setSuppressSystemDream(false,
+                "finish_with_result", "Play.finishWithResult");
         if (!plexRatingKey.isEmpty() && !serverUrl.isEmpty()) {
             Intent resultData = new Intent();
             resultData.setData(Uri.parse(serverUrl + "/library/metadata/" + plexRatingKey));
@@ -1959,8 +2074,9 @@ public class Play extends AppCompatActivity
             skipOverlay = null;
         }
         destroyPlaybackScreensaver();
-        stopProgressPoller();
-        ZidooPlaybackDreamGate.setSuppressSystemDream(false);
+        stopProgressPoller("play_onDestroy");
+        ZidooPlaybackDreamGate.setSuppressSystemDream(false,
+                "play_onDestroy", "Play.onDestroy");
         super.onDestroy();
     }
 
@@ -2026,7 +2142,8 @@ public class Play extends AppCompatActivity
                             runOnUiThread(() -> {
                                 handlingPlaybackResult = false;
                                 awaitingPlaybackResult = true;
-                                ZidooPlaybackDreamGate.setSuppressSystemDream(true);
+                                ZidooPlaybackDreamGate.setSuppressSystemDream(true,
+                                        "up_next_relaunch", "Play.onActivityResult.metaOk");
                                 buildZidooIntent(resolvedSmbPath, 0);
                                 startActivityForResult(newIntent, 98);
                                 startProgressPoller();
@@ -2038,7 +2155,8 @@ public class Play extends AppCompatActivity
                             runOnUiThread(() -> {
                                 handlingPlaybackResult = false;
                                 awaitingPlaybackResult = true;
-                                ZidooPlaybackDreamGate.setSuppressSystemDream(true);
+                                ZidooPlaybackDreamGate.setSuppressSystemDream(true,
+                                        "up_next_relaunch", "Play.onActivityResult.metaErr");
                                 buildZidooIntent(resolvedSmbPath, 0);
                                 startActivityForResult(newIntent, 98);
                                 startProgressPoller();
@@ -2058,13 +2176,19 @@ public class Play extends AppCompatActivity
         }
 
         awaitingPlaybackResult = false;
+        ScreensaverDiag.log("zidoo_activity_result",
+                "request=" + requestCode,
+                "result=" + resultCode,
+                "awaiting=false",
+                "handling=" + handlingPlaybackResult,
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
 
         if (handlingPlaybackResult) {
             Log.d("Play", "Ignoring stale Zidoo result");
             return;
         }
 
-        stopProgressPoller();
+        stopProgressPoller("zidoo_activity_result");
         handlingPlaybackResult = true;
 
         if (upNextTriggered) {

@@ -95,7 +95,7 @@ public class PlaybackScreensaverOverlay {
             try {
                 ScreensaverDiag.init(appContext);
                 ScreensaverDiag.log("overlay_show_begin",
-                        "format=OPAQUE",
+                        "format=TRANSLUCENT",
                         "focusable=true",
                         "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
                 ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_show_display_before");
@@ -176,7 +176,8 @@ public class PlaybackScreensaverOverlay {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                         | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.OPAQUE);
+                // Test B isolation: match Skip's TRANSLUCENT format; keep full-screen black/artwork.
+                PixelFormat.TRANSLUCENT);
         layoutParams.gravity = Gravity.TOP | Gravity.START;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             layoutParams.layoutInDisplayCutoutMode =

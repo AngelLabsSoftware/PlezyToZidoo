@@ -76,15 +76,28 @@ public class PlaybackScreensaverOverlay {
             resumeIssued = false;
             handledKeyDown = -1;
             try {
+                ScreensaverDiag.init(appContext);
+                ScreensaverDiag.log("overlay_show_begin",
+                        "format=OPAQUE",
+                        "focusable=true",
+                        "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+                ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_show_display_before");
                 windowManager.addView(root, layoutParams);
                 attached = true;
-                root.requestFocus();
+                boolean focusOk = root.requestFocus();
                 if (renderer != null) {
                     renderer.start();
                 }
                 Log.i(TAG, "Playback screensaver overlay shown");
+                ScreensaverDiag.log("overlay_show",
+                        "reason=timeout_or_reshow",
+                        "focusOk=" + focusOk,
+                        "hasFocus=" + root.hasFocus(),
+                        "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+                ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_show_display_after");
             } catch (Exception e) {
                 Log.w(TAG, "Failed to add overlay: " + e.getMessage());
+                ScreensaverDiag.log("overlay_show_fail", "err=" + e.getMessage());
                 attached = false;
                 stopRenderer();
             }
@@ -231,7 +244,10 @@ public class PlaybackScreensaverOverlay {
         if (!attached) {
             return;
         }
-        hideInternal();
+        ScreensaverDiag.log("overlay_dismiss_only",
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+        ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_dismiss_only_display");
+        hideInternal("dismiss_only");
         Listener l = listener;
         if (l != null) {
             l.onDismissOnly();
@@ -246,7 +262,10 @@ public class PlaybackScreensaverOverlay {
             return;
         }
         resumeIssued = true;
-        hideInternal();
+        ScreensaverDiag.log("overlay_dismiss_resume",
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+        ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_dismiss_resume_display");
+        hideInternal("dismiss_resume");
         Listener l = listener;
         if (l != null) {
             l.onDismissAndResume();
@@ -254,6 +273,10 @@ public class PlaybackScreensaverOverlay {
     }
 
     private void hideInternal() {
+        hideInternal("hide");
+    }
+
+    private void hideInternal(String reason) {
         stopRenderer();
         if (!attached || root == null) {
             attached = false;
@@ -263,10 +286,14 @@ public class PlaybackScreensaverOverlay {
             windowManager.removeView(root);
         } catch (Exception e) {
             Log.w(TAG, "Failed to remove overlay: " + e.getMessage());
+            ScreensaverDiag.log("overlay_hide_fail", "reason=" + reason, "err=" + e.getMessage());
         }
         attached = false;
         handledKeyDown = -1;
         Log.i(TAG, "Playback screensaver overlay hidden");
+        ScreensaverDiag.log("overlay_hide", "reason=" + reason,
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+        ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_hide_display");
     }
 
     private void stopRenderer() {

@@ -79,8 +79,10 @@ public class Play extends AppCompatActivity
                         .url("http://127.0.0.1:9529/ZidooVideoPlay/changeStatus?status=1")
                         .build();
                 getLocalClient().newCall(request).execute().close();
+                ScreensaverDiag.log("zidoo_resume_api", "ok=true", "status=1");
             } catch (Exception e) {
                 Log.w("Play", "resumeZidooPlayback failed: " + e.getMessage());
+                ScreensaverDiag.log("zidoo_resume_api", "ok=false", "err=" + e.getMessage());
             }
         }).start();
     }
@@ -214,16 +216,26 @@ public class Play extends AppCompatActivity
                 handleOverlayCountdownCancelled(segment);
             }
         });
+        ScreensaverDiag.init(this);
         playbackScreensaver = new PlaybackScreensaverOverlay(this);
         playbackScreensaver.setListener(new PlaybackScreensaverOverlay.Listener() {
             @Override
             public void onDismissOnly() {
                 Log.d("Play", "Playback screensaver dismissed (stay paused)");
+                // Intentional: pausedSinceWallMs is NOT reset (Option A bug under investigation).
+                ScreensaverDiag.log("dismiss_only_callback",
+                        "pausedSinceWallMs=" + pausedSinceWallMs,
+                        "active=" + zidooPlaybackActive,
+                        "pos=" + lastKnownPositionMs,
+                        "note=no_pause_timer_reset");
             }
 
             @Override
             public void onDismissAndResume() {
                 Log.d("Play", "Playback screensaver dismissed + resume once");
+                ScreensaverDiag.log("dismiss_resume_callback",
+                        "pausedSinceWallMs=" + pausedSinceWallMs,
+                        "pos=" + lastKnownPositionMs);
                 resumeZidooPlayback();
             }
         });
@@ -462,11 +474,19 @@ public class Play extends AppCompatActivity
                 @Override
                 public void onDismissOnly() {
                     Log.d("Play", "Playback screensaver dismissed (stay paused)");
+                    ScreensaverDiag.log("dismiss_only_callback",
+                            "pausedSinceWallMs=" + pausedSinceWallMs,
+                            "active=" + zidooPlaybackActive,
+                            "pos=" + lastKnownPositionMs,
+                            "note=no_pause_timer_reset");
                 }
 
                 @Override
                 public void onDismissAndResume() {
                     Log.d("Play", "Playback screensaver dismissed + resume once");
+                    ScreensaverDiag.log("dismiss_resume_callback",
+                            "pausedSinceWallMs=" + pausedSinceWallMs,
+                            "pos=" + lastKnownPositionMs);
                     resumeZidooPlayback();
                 }
             });
@@ -527,21 +547,40 @@ public class Play extends AppCompatActivity
                 if (pausedSinceWallMs < 0)
                 {
                     pausedSinceWallMs = now;
+                    ScreensaverDiag.log("pause_timer_set",
+                            "pausedSinceWallMs=" + pausedSinceWallMs,
+                            "pos=" + lastKnownPositionMs);
                 }
                 long timeoutMs = ScreensaverActivationTimeout.resolveMs(getApplicationContext());
-                if (now - pausedSinceWallMs >= timeoutMs)
+                long elapsed = now - pausedSinceWallMs;
+                boolean showing = playbackScreensaver != null && playbackScreensaver.isShowing();
+                if (elapsed >= timeoutMs)
                 {
+                    ScreensaverDiag.log("reshow_candidate",
+                            "elapsedMs=" + elapsed,
+                            "timeoutMs=" + timeoutMs,
+                            "pausedSince=" + pausedSinceWallMs,
+                            "attached=" + showing,
+                            "pos=" + lastKnownPositionMs);
                     runOnUiThread(this::showPlaybackScreensaverIfNeeded);
                 }
             }
             else
             {
+                if (pausedSinceWallMs >= 0)
+                {
+                    ScreensaverDiag.log("pause_timer_reset", "reason=playing");
+                }
                 pausedSinceWallMs = -1;
                 runOnUiThread(this::hidePlaybackScreensaver);
             }
         }
         else
         {
+            if (pausedSinceWallMs >= 0)
+            {
+                ScreensaverDiag.log("pause_timer_reset", "reason=session_inactive");
+            }
             pausedSinceWallMs = -1;
             ZidooPlaybackDreamGate.setSuppressSystemDream(false);
             runOnUiThread(this::hidePlaybackScreensaver);
@@ -579,10 +618,27 @@ public class Play extends AppCompatActivity
     protected void onRestart()
     {
         super.onRestart();
+        ScreensaverDiag.log("play_onRestart",
+                "awaiting=" + awaitingPlaybackResult,
+                "upNext=" + upNextTriggered,
+                "waitingUpNext=" + waitingForUpNext,
+                "handling=" + handlingPlaybackResult,
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
         if (awaitingPlaybackResult || upNextTriggered || waitingForUpNext || handlingPlaybackResult) {
             return;
         }
         this.finishWithResult();
+    }
+
+    @Override
+    protected void onStop()
+    {
+        super.onStop();
+        ScreensaverDiag.log("play_onStop",
+                "awaiting=" + awaitingPlaybackResult,
+                "active=" + zidooPlaybackActive,
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream(),
+                "overlay=" + (playbackScreensaver != null && playbackScreensaver.isShowing()));
     }
 
     private static final Pattern SMB_CREDENTIALS_PATTERN = Pattern.compile("smb://([^:/@]+):[^@/]*@");
@@ -1024,6 +1080,13 @@ public class Play extends AppCompatActivity
     protected void onStart()
     {
         super.onStart();
+        ScreensaverDiag.init(this);
+        ScreensaverDiag.log("play_onStart",
+                "awaiting=" + awaitingPlaybackResult,
+                "handling=" + handlingPlaybackResult,
+                "waitingUpNext=" + waitingForUpNext,
+                "upNext=" + upNextTriggered,
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
 
         if (awaitingPlaybackResult || handlingPlaybackResult || waitingForUpNext || upNextTriggered) {
             Log.d("Play", "onStart: skipping re-init");
@@ -1059,6 +1122,10 @@ public class Play extends AppCompatActivity
             {
                 awaitingPlaybackResult = true;
                 ZidooPlaybackDreamGate.setSuppressSystemDream(true);
+                ScreensaverDiag.log("zidoo_launch", "via=play_button",
+                        "gate=true",
+                        "overlayPerm=" + PlaybackScreensaverOverlay.canDrawOverlays(this));
+                ScreensaverDiag.logDisplaySnapshot(this, "zidoo_launch_display");
                 startActivityForResult(newIntent, 98);
                 if (!plexRatingKey.isEmpty() && !serverUrl.isEmpty() && !accessToken.isEmpty()) {
                     PlexApi.reportTimeline(serverUrl, accessToken, plexRatingKey, metadataKey,
@@ -1526,6 +1593,22 @@ public class Play extends AppCompatActivity
                                     boolean playerPaused = isZidooPaused(statusCode, statusText, positionUnchanged);
                                     zidooPlaybackActive = isZidooPlaybackActive(statusCode, statusText,
                                             nowPlayingPath, true);
+                                    boolean overlayUp = playbackScreensaver != null
+                                            && playbackScreensaver.isShowing();
+                                    // Throttle noisy poll lines: always around overlay / pause edges.
+                                    if (playerPaused || overlayUp || pausedSinceWallMs >= 0) {
+                                        ScreensaverDiag.log("zidoo_status",
+                                                "code=" + statusCode,
+                                                "text=" + (statusText != null ? statusText : ""),
+                                                "pos=" + currentPositionMs,
+                                                "paused=" + playerPaused,
+                                                "active=" + zidooPlaybackActive,
+                                                "posUnchanged=" + positionUnchanged,
+                                                "overlay=" + overlayUp,
+                                                "pathLen=" + (nowPlayingPath != null
+                                                        ? nowPlayingPath.length() : 0),
+                                                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+                                    }
                                     updatePlaybackScreensaverFromPoll(zidooPlaybackActive, playerPaused);
 
                                     // Report timeline to Plex ~every 10s
@@ -1612,6 +1695,10 @@ public class Play extends AppCompatActivity
                 }
             } catch (Exception e) {
                 Log.w("Play", "Zidoo poll failed: " + e.getMessage());
+                ScreensaverDiag.log("zidoo_poll_fail", "err=" + e.getMessage(),
+                        "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream(),
+                        "overlay=" + (playbackScreensaver != null
+                                && playbackScreensaver.isShowing()));
             }
 
             scheduleNextPoll(poller, nextDelay);
@@ -1863,6 +1950,9 @@ public class Play extends AppCompatActivity
     @Override
     protected void onDestroy()
     {
+        ScreensaverDiag.log("play_onDestroy",
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream(),
+                "active=" + zidooPlaybackActive);
         removeSkipOverlay();
         if (skipOverlay != null) {
             skipOverlay.destroy();

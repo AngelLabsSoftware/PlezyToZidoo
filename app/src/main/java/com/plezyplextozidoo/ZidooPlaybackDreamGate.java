@@ -13,8 +13,15 @@ public final class ZidooPlaybackDreamGate {
     }
 
     public static void setSuppressSystemDream(boolean suppress) {
+        boolean previous;
         synchronized (LOCK) {
+            previous = suppressSystemDream;
             suppressSystemDream = suppress;
+        }
+        if (previous != suppress) {
+            ScreensaverDiag.log("dream_gate",
+                    "suppress=" + suppress,
+                    "previous=" + previous);
         }
     }
 

@@ -20,8 +20,13 @@ public class PlexArtDreamService extends DreamService {
     @Override
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (ZidooPlaybackDreamGate.shouldSuppressSystemDream()) {
+        ScreensaverDiag.init(getApplicationContext());
+        boolean gate = ZidooPlaybackDreamGate.shouldSuppressSystemDream();
+        ScreensaverDiag.log("dream_attach", "gate=" + gate);
+        ScreensaverDiag.logDisplaySnapshot(getApplicationContext(), "dream_attach_display");
+        if (gate) {
             Log.i(TAG, "Abort DayDream: Zidoo playback session active");
+            ScreensaverDiag.log("dream_abort", "phase=attach", "gate=true");
             finish();
             return;
         }
@@ -39,17 +44,21 @@ public class PlexArtDreamService extends DreamService {
         View root = View.inflate(this, R.layout.screensaver_scene, null);
         setContentView(root);
         renderer = new ScreensaverRenderer(this, root);
+        ScreensaverDiag.log("dream_content_set", "gate=false");
     }
 
     @Override
     public void onDreamingStarted() {
         super.onDreamingStarted();
-        if (ZidooPlaybackDreamGate.shouldSuppressSystemDream()) {
+        boolean gate = ZidooPlaybackDreamGate.shouldSuppressSystemDream();
+        ScreensaverDiag.log("dream_start", "gate=" + gate);
+        if (gate) {
             Log.i(TAG, "Abort DayDream on start: Zidoo playback session active");
             if (renderer != null) {
                 renderer.stop();
                 renderer = null;
             }
+            ScreensaverDiag.log("dream_abort", "phase=start", "gate=true");
             finish();
             return;
         }
@@ -60,6 +69,9 @@ public class PlexArtDreamService extends DreamService {
 
     @Override
     public void onDreamingStopped() {
+        ScreensaverDiag.log("dream_stop",
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
+        ScreensaverDiag.logDisplaySnapshot(getApplicationContext(), "dream_stop_display");
         if (renderer != null) {
             renderer.stop();
         }
@@ -68,6 +80,8 @@ public class PlexArtDreamService extends DreamService {
 
     @Override
     public void onDetachedFromWindow() {
+        ScreensaverDiag.log("dream_detach",
+                "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
         if (renderer != null) {
             renderer.stop();
             renderer = null;

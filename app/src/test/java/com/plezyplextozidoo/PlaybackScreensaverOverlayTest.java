@@ -81,4 +81,39 @@ public class PlaybackScreensaverOverlayTest {
         ZidooPlaybackDreamGate.setSuppressSystemDream(false, "zidoo_activity_result", "Play.stopProgressPoller");
         assertFalse(ZidooPlaybackDreamGate.shouldSuppressSystemDream());
     }
+
+    @Test
+    public void pollerIntegration_afterDismissReset_noActivateUntilTimeout() {
+        // Mirrors updatePlaybackScreensaverFromPoll + dismiss callback using IdlePolicy.
+        long timeoutMs = ScreensaverActivationTimeout.MIN_MS;
+        long pauseAt = 1_000_000L;
+        long afterTimeout = pauseAt + timeoutMs;
+        assertTrue("overlay should arm after idle",
+                PlaybackScreensaverIdlePolicy.shouldActivateOverlay(
+                        true, true, false, pauseAt, afterTimeout, timeoutMs));
+
+        // dismiss_only_callback → resetPlaybackScreensaverIdleTimer (monotonic now).
+        long dismissAt = afterTimeout + 250L;
+        long pausedSinceAfterDismiss = dismissAt;
+        long pollOneSecondLater = dismissAt + 1_000L;
+        assertFalse("poll ~1s after dismiss must not recreate overlay",
+                PlaybackScreensaverIdlePolicy.shouldActivateOverlay(
+                        true, true, false, pausedSinceAfterDismiss, pollOneSecondLater, timeoutMs));
+
+        long queuedShowAttempt = dismissAt + 50L;
+        assertFalse("queued show after reset must abort",
+                PlaybackScreensaverIdlePolicy.shouldActivateOverlay(
+                        true, true, false, pausedSinceAfterDismiss, queuedShowAttempt, timeoutMs));
+    }
+
+    @Test
+    public void pollerIntegration_resumePending_blocksUntilPlayingClears() {
+        long timeoutMs = 60_000L;
+        long pausedSince = 50_000L;
+        assertFalse(PlaybackScreensaverIdlePolicy.shouldActivateOverlay(
+                true, true, true, pausedSince, pausedSince + timeoutMs, timeoutMs));
+        // After poll sees playing: resumePending=false and timer cleared (pausedSince=-1).
+        assertFalse(PlaybackScreensaverIdlePolicy.shouldActivateOverlay(
+                true, false, false, -1, pausedSince + timeoutMs, timeoutMs));
+    }
 }

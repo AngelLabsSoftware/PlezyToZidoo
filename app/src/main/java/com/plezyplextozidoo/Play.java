@@ -148,8 +148,13 @@ public class Play extends AppCompatActivity
     private volatile long pendingAppSkipSetAtWallMs = 0;
     private volatile long lastPollPositionMs = -1;
     private volatile boolean zidooPlaybackActive = false;
-    /** Wall-clock when pause was first observed; -1 while playing / inactive. */
-    private volatile long pausedSinceWallMs = -1;
+    /**
+     * {@link android.os.SystemClock#elapsedRealtime()} when pause was first observed or the
+     * idle timer was last reset by a user dismiss; -1 while playing / inactive.
+     */
+    private volatile long pausedSinceElapsedMs = -1;
+    /** True after Play-key dismiss until poll sees playing (or session ends). */
+    private volatile boolean playbackScreensaverResumePending = false;
 
     private SkipOverlay skipOverlay;
     private PlaybackScreensaverOverlay playbackScreensaver;
@@ -217,28 +222,7 @@ public class Play extends AppCompatActivity
             }
         });
         ScreensaverDiag.init(this);
-        playbackScreensaver = new PlaybackScreensaverOverlay(this);
-        playbackScreensaver.setListener(new PlaybackScreensaverOverlay.Listener() {
-            @Override
-            public void onDismissOnly() {
-                Log.d("Play", "Playback screensaver dismissed (stay paused)");
-                // Intentional: pausedSinceWallMs is NOT reset (Option A bug under investigation).
-                ScreensaverDiag.log("dismiss_only_callback",
-                        "pausedSinceWallMs=" + pausedSinceWallMs,
-                        "active=" + zidooPlaybackActive,
-                        "pos=" + lastKnownPositionMs,
-                        "note=no_pause_timer_reset");
-            }
-
-            @Override
-            public void onDismissAndResume() {
-                Log.d("Play", "Playback screensaver dismissed + resume once");
-                ScreensaverDiag.log("dismiss_resume_callback",
-                        "pausedSinceWallMs=" + pausedSinceWallMs,
-                        "pos=" + lastKnownPositionMs);
-                resumeZidooPlayback();
-            }
-        });
+        installPlaybackScreensaverListener();
         maybePromptOverlayPermission();
     }
 
@@ -465,39 +449,82 @@ public class Play extends AppCompatActivity
         }
     }
 
-    private void ensurePlaybackScreensaverListener()
+    /**
+     * Always (re)install the dismiss listener that resets the idle timer first.
+     * Dreamgate-fix APK missed this: onCreate kept {@code note=no_pause_timer_reset} while
+     * {@code ensurePlaybackScreensaverListener} only replaced the listener when the overlay
+     * was null — so the reset path never armed after onCreate.
+     */
+    private void installPlaybackScreensaverListener()
     {
         if (playbackScreensaver == null)
         {
             playbackScreensaver = new PlaybackScreensaverOverlay(this);
-            playbackScreensaver.setListener(new PlaybackScreensaverOverlay.Listener() {
-                @Override
-                public void onDismissOnly() {
-                    Log.d("Play", "Playback screensaver dismissed (stay paused)");
-                    resetPlaybackScreensaverIdleTimer("overlay_dismiss_only");
-                    ScreensaverDiag.log("dismiss_only_callback",
-                            "pausedSinceWallMs=" + pausedSinceWallMs,
-                            "active=" + zidooPlaybackActive,
-                            "pos=" + lastKnownPositionMs,
-                            "note=pause_timer_reset_on_dismiss");
-                }
-
-                @Override
-                public void onDismissAndResume() {
-                    Log.d("Play", "Playback screensaver dismissed + resume once");
-                    resetPlaybackScreensaverIdleTimer("overlay_dismiss_resume");
-                    ScreensaverDiag.log("dismiss_resume_callback",
-                            "pausedSinceWallMs=" + pausedSinceWallMs,
-                            "pos=" + lastKnownPositionMs);
-                    resumeZidooPlayback();
-                }
-            });
         }
+        playbackScreensaver.setListener(new PlaybackScreensaverOverlay.Listener() {
+            @Override
+            public void onDismissOnly() {
+                Log.d("Play", "Playback screensaver dismissed (stay paused)");
+                // Reset BEFORE any poll / queued show can re-evaluate eligibility.
+                resetPlaybackScreensaverIdleTimer("overlay_dismiss_only");
+                ScreensaverDiag.log("dismiss_only_callback",
+                        "pausedSinceElapsedMs=" + pausedSinceElapsedMs,
+                        "active=" + zidooPlaybackActive,
+                        "pos=" + lastKnownPositionMs,
+                        "note=pause_timer_reset_on_dismiss");
+            }
+
+            @Override
+            public void onDismissAndResume() {
+                Log.d("Play", "Playback screensaver dismissed + resume once");
+                playbackScreensaverResumePending = true;
+                resetPlaybackScreensaverIdleTimer("overlay_dismiss_resume");
+                ScreensaverDiag.log("dismiss_resume_callback",
+                        "pausedSinceElapsedMs=" + pausedSinceElapsedMs,
+                        "pos=" + lastKnownPositionMs,
+                        "note=pause_timer_reset_on_dismiss");
+                resumeZidooPlayback();
+            }
+
+            @Override
+            public boolean stillEligibleToShow() {
+                return isPlaybackScreensaverStillEligibleToShow();
+            }
+        });
+    }
+
+    /**
+     * Revalidate session + armed pause timer + resume-pending + inactivity deadline.
+     * An armed {@link #pausedSinceElapsedMs} implies the poller last observed paused
+     * (playing/inactive clears the timer).
+     */
+    boolean isPlaybackScreensaverStillEligibleToShow()
+    {
+        long timeoutMs = ScreensaverActivationTimeout.resolveMs(getApplicationContext());
+        long now = PlaybackScreensaverIdlePolicy.nowElapsedRealtime();
+        boolean pausedImplied = pausedSinceElapsedMs >= 0;
+        boolean eligible = PlaybackScreensaverIdlePolicy.shouldActivateOverlay(
+                zidooPlaybackActive,
+                pausedImplied,
+                playbackScreensaverResumePending,
+                pausedSinceElapsedMs,
+                now,
+                timeoutMs);
+        ScreensaverDiag.log("overlay_show_revalidate",
+                "eligible=" + eligible,
+                "active=" + zidooPlaybackActive,
+                "resumePending=" + playbackScreensaverResumePending,
+                "pausedSince=" + pausedSinceElapsedMs,
+                "deadline=" + PlaybackScreensaverIdlePolicy.inactivityDeadline(
+                        pausedSinceElapsedMs, timeoutMs),
+                "now=" + now,
+                "timeoutMs=" + timeoutMs);
+        return eligible;
     }
 
     private void showPlaybackScreensaverIfNeeded()
     {
-        if (!zidooPlaybackActive)
+        if (!isPlaybackScreensaverStillEligibleToShow())
         {
             return;
         }
@@ -506,7 +533,7 @@ public class Play extends AppCompatActivity
             Log.w("Play", "Cannot show playback screensaver: overlay permission missing");
             return;
         }
-        ensurePlaybackScreensaverListener();
+        installPlaybackScreensaverListener();
         if (playbackScreensaver.isShowing())
         {
             return;
@@ -526,7 +553,8 @@ public class Play extends AppCompatActivity
 
     private void destroyPlaybackScreensaver()
     {
-        pausedSinceWallMs = -1;
+        pausedSinceElapsedMs = -1;
+        playbackScreensaverResumePending = false;
         if (playbackScreensaver != null)
         {
             playbackScreensaver.destroy();
@@ -546,23 +574,31 @@ public class Play extends AppCompatActivity
         {
             if (paused)
             {
-                long now = System.currentTimeMillis();
-                if (pausedSinceWallMs < 0)
+                long now = PlaybackScreensaverIdlePolicy.nowElapsedRealtime();
+                if (pausedSinceElapsedMs < 0)
                 {
-                    pausedSinceWallMs = now;
+                    pausedSinceElapsedMs = now;
+                    long timeoutMs = ScreensaverActivationTimeout.resolveMs(getApplicationContext());
                     ScreensaverDiag.log("pause_timer_set",
-                            "pausedSinceWallMs=" + pausedSinceWallMs,
+                            "pausedSinceElapsedMs=" + pausedSinceElapsedMs,
+                            "deadline=" + PlaybackScreensaverIdlePolicy.inactivityDeadline(
+                                    pausedSinceElapsedMs, timeoutMs),
                             "pos=" + lastKnownPositionMs);
                 }
                 long timeoutMs = ScreensaverActivationTimeout.resolveMs(getApplicationContext());
-                long elapsed = now - pausedSinceWallMs;
                 boolean showing = playbackScreensaver != null && playbackScreensaver.isShowing();
-                if (elapsed >= timeoutMs)
+                boolean shouldShow = PlaybackScreensaverIdlePolicy.shouldActivateOverlay(
+                        true, true, playbackScreensaverResumePending,
+                        pausedSinceElapsedMs, now, timeoutMs);
+                if (shouldShow)
                 {
                     ScreensaverDiag.log("reshow_candidate",
-                            "elapsedMs=" + elapsed,
+                            "elapsedMs=" + (now - pausedSinceElapsedMs),
                             "timeoutMs=" + timeoutMs,
-                            "pausedSince=" + pausedSinceWallMs,
+                            "pausedSince=" + pausedSinceElapsedMs,
+                            "deadline=" + PlaybackScreensaverIdlePolicy.inactivityDeadline(
+                                    pausedSinceElapsedMs, timeoutMs),
+                            "resumePending=" + playbackScreensaverResumePending,
                             "attached=" + showing,
                             "pos=" + lastKnownPositionMs);
                     runOnUiThread(this::showPlaybackScreensaverIfNeeded);
@@ -570,34 +606,50 @@ public class Play extends AppCompatActivity
             }
             else
             {
-                if (pausedSinceWallMs >= 0)
+                if (playbackScreensaverResumePending)
+                {
+                    ScreensaverDiag.log("resume_pending_clear", "reason=playing");
+                }
+                playbackScreensaverResumePending = false;
+                if (pausedSinceElapsedMs >= 0)
                 {
                     ScreensaverDiag.log("pause_timer_reset", "reason=playing");
                 }
-                pausedSinceWallMs = -1;
+                pausedSinceElapsedMs = -1;
                 runOnUiThread(this::hidePlaybackScreensaver);
             }
         }
         else
         {
-            if (pausedSinceWallMs >= 0)
+            playbackScreensaverResumePending = false;
+            if (pausedSinceElapsedMs >= 0)
             {
                 ScreensaverDiag.log("pause_timer_reset", "reason=session_inactive");
             }
-            pausedSinceWallMs = -1;
+            pausedSinceElapsedMs = -1;
             runOnUiThread(this::hidePlaybackScreensaver);
         }
     }
 
-    /** Reset pause-idle timer so dismiss does not immediately re-show the overlay. */
-    private void resetPlaybackScreensaverIdleTimer(String reason)
+    /**
+     * Reset pause-idle timer so dismiss does not immediately re-show the overlay.
+     * Must run synchronously on the dismiss path before any poll/queued show.
+     */
+    void resetPlaybackScreensaverIdleTimer(String reason)
     {
-        long now = System.currentTimeMillis();
+        long timeoutMs = ScreensaverActivationTimeout.resolveMs(getApplicationContext());
+        long previous = pausedSinceElapsedMs;
+        long previousDeadline = PlaybackScreensaverIdlePolicy.inactivityDeadline(previous, timeoutMs);
+        long now = PlaybackScreensaverIdlePolicy.nowElapsedRealtime();
+        long newDeadline = PlaybackScreensaverIdlePolicy.inactivityDeadline(now, timeoutMs);
         ScreensaverDiag.log("pause_timer_reset",
                 "reason=" + reason,
-                "previousPausedSince=" + pausedSinceWallMs,
-                "newPausedSince=" + now);
-        pausedSinceWallMs = now;
+                "previousPausedSince=" + previous,
+                "newPausedSince=" + now,
+                "previousDeadline=" + previousDeadline,
+                "newDeadline=" + newDeadline,
+                "timeoutMs=" + timeoutMs);
+        pausedSinceElapsedMs = now;
     }
 
     private boolean useNewZdiooPlayer()
@@ -1673,7 +1725,7 @@ public class Play extends AppCompatActivity
                                     boolean overlayUp = playbackScreensaver != null
                                             && playbackScreensaver.isShowing();
                                     // Throttle noisy poll lines: always around overlay / pause edges / sticky.
-                                    if (playerPaused || overlayUp || pausedSinceWallMs >= 0
+                                    if (playerPaused || overlayUp || pausedSinceElapsedMs >= 0
                                             || !polledActive) {
                                         ScreensaverDiag.log("zidoo_status",
                                                 "code=" + statusCode,
@@ -1774,7 +1826,7 @@ public class Play extends AppCompatActivity
                                     if (awaitingPlaybackResult && !strongEnd) {
                                         // No currentPosition but session still owned — keep overlay path alive.
                                         boolean playerPaused = isZidooPaused(statusCode, statusText,
-                                                pausedSinceWallMs >= 0);
+                                                pausedSinceElapsedMs >= 0);
                                         zidooPlaybackActive = true;
                                         ScreensaverDiag.log("zidoo_status_no_position",
                                                 "code=" + statusCode,
@@ -1933,7 +1985,8 @@ public class Play extends AppCompatActivity
         }
         removeSkipOverlay();
         hidePlaybackScreensaver();
-        pausedSinceWallMs = -1;
+        pausedSinceElapsedMs = -1;
+        playbackScreensaverResumePending = false;
         ZidooPlaybackDreamGate.setSuppressSystemDream(false, reason, "Play.stopProgressPoller");
     }
 
@@ -2086,7 +2139,8 @@ public class Play extends AppCompatActivity
         super.onActivityResult(requestCode, resultCode, data);
         removeSkipOverlay();
         hidePlaybackScreensaver();
-        pausedSinceWallMs = -1;
+        pausedSinceElapsedMs = -1;
+        playbackScreensaverResumePending = false;
 
         if (requestCode == UP_NEXT_REQUEST_CODE) {
             waitingForUpNext = false;

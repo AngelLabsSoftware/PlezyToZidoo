@@ -49,11 +49,24 @@ public class TokenMaskingTest {
     public void zidooPlaybackActive_playingAndPaused() {
         assertTrue(Play.isZidooPlaybackActive(1, null, "/a.mkv", true));
         assertTrue(Play.isZidooPlaybackActive(2, null, "/a.mkv", true));
-        assertFalse(Play.isZidooPlaybackActive(0, null, "/a.mkv", true));
+        // status 0 with path+position stays active (firmware may report 0 while paused)
+        assertTrue(Play.isZidooPlaybackActive(0, null, "/a.mkv", true));
+        assertFalse(Play.isZidooPlaybackActive(0, null, "/a.mkv", false));
+        assertFalse(Play.isZidooPlaybackActive(0, null, "", true));
         assertTrue(Play.isZidooPlaybackActive(null, "playing", "/a.mkv", true));
         assertTrue(Play.isZidooPlaybackActive(null, "paused", "/a.mkv", true));
         assertFalse(Play.isZidooPlaybackActive(null, "stop", "/a.mkv", true));
         assertTrue(Play.isZidooPlaybackActive(null, null, "/a.mkv", true));
         assertFalse(Play.isZidooPlaybackActive(null, null, "", true));
+    }
+
+    @Test
+    public void strongZidooSessionEnd_requiresStopWithoutPlayablePathOrPosition() {
+        assertFalse(Play.isStrongZidooSessionEnd(0, null, "/a.mkv", true));
+        assertTrue(Play.isStrongZidooSessionEnd(0, null, "/a.mkv", false));
+        assertTrue(Play.isStrongZidooSessionEnd(0, null, "", true));
+        assertTrue(Play.isStrongZidooSessionEnd(null, "stop", "", false));
+        assertFalse(Play.isStrongZidooSessionEnd(2, null, "/a.mkv", true));
+        assertFalse(Play.isStrongZidooSessionEnd(null, "paused", "/a.mkv", true));
     }
 }

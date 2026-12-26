@@ -70,6 +70,7 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat swShowLogo;
     private SwitchCompat swTextFallback;
     private SwitchCompat swShowYear;
+    private SwitchCompat swBlackScreenHack;
     private SwitchCompat swDebug;
     private SwitchCompat swExportPasswords;
 
@@ -105,6 +106,7 @@ public class SettingsActivity extends AppCompatActivity {
         bindToggle(R.id.rowShowLogo, R.string.screensaver_show_logo_title);
         bindToggle(R.id.rowTextFallback, R.string.screensaver_allow_text_title_title);
         bindToggle(R.id.rowShowYear, R.string.screensaver_show_date_title);
+        bindToggle(R.id.rowBlackScreenHack, R.string.screensaver_black_screen_hack_title);
         bindToggle(R.id.rowDebug, R.string.debug_title);
         bindToggle(R.id.rowExportPasswords, R.string.export_include_passwords_title);
 
@@ -117,6 +119,7 @@ public class SettingsActivity extends AppCompatActivity {
         swShowLogo = switchOf(R.id.rowShowLogo);
         swTextFallback = switchOf(R.id.rowTextFallback);
         swShowYear = switchOf(R.id.rowShowYear);
+        swBlackScreenHack = switchOf(R.id.rowBlackScreenHack);
         swDebug = switchOf(R.id.rowDebug);
         swExportPasswords = switchOf(R.id.rowExportPasswords);
 
@@ -198,6 +201,7 @@ public class SettingsActivity extends AppCompatActivity {
         swShowLogo.setChecked(prefs.getBoolean("screensaver_show_logo", true));
         swTextFallback.setChecked(prefs.getBoolean("screensaver_allow_text_title", false));
         swShowYear.setChecked(prefs.getBoolean("screensaver_show_date", true));
+        swBlackScreenHack.setChecked(prefs.getBoolean(ScreensaverBlackScreenHack.PREF_KEY, true));
         swDebug.setChecked(prefs.getBoolean("debug", false));
         swExportPasswords.setChecked(prefs.getBoolean("export_include_passwords", false));
 
@@ -249,6 +253,7 @@ public class SettingsActivity extends AppCompatActivity {
         bindBool(swShowLogo, "screensaver_show_logo");
         bindBool(swTextFallback, "screensaver_allow_text_title");
         bindBool(swShowYear, "screensaver_show_date");
+        bindBool(swBlackScreenHack, ScreensaverBlackScreenHack.PREF_KEY);
         bindBool(swDebug, "debug");
         bindBool(swExportPasswords, "export_include_passwords");
     }

@@ -34,8 +34,9 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Shared Plex artwork screensaver renderer used by {@link PlexArtDreamService}
- * and {@link ScreensaverPreviewActivity}. Memory + preload only — no disk art cache.
+ * Shared Plex artwork screensaver renderer used by {@link PlexArtDreamService},
+ * {@link ScreensaverPreviewActivity}, and {@link PlaybackScreensaverOverlay}.
+ * Memory + preload only — no disk art cache.
  */
 public final class ScreensaverRenderer {
 

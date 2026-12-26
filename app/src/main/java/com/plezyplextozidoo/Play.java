@@ -450,23 +450,6 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
     }
 
     @Override
-    protected void onStart()
-    {
-        super.onStart();
-        if (awaitingPlaybackResult)
-        {
-            DayDreamScreensaverHackBridge.setHost(this);
-        }
-    }
-
-    @Override
-    protected void onStop()
-    {
-        DayDreamScreensaverHackBridge.clearHost(this);
-        super.onStop();
-    }
-
-    @Override
     protected void onRestart()
     {
         super.onRestart();
@@ -890,9 +873,20 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
     }
 
     @Override
+    protected void onStop()
+    {
+        DayDreamScreensaverHackBridge.clearHost(this);
+        super.onStop();
+    }
+
+    @Override
     protected void onStart()
     {
         super.onStart();
+        if (awaitingPlaybackResult)
+        {
+            DayDreamScreensaverHackBridge.setHost(this);
+        }
 
         if (awaitingPlaybackResult || handlingPlaybackResult || waitingForUpNext || upNextTriggered) {
             Log.d("Play", "onStart: skipping re-init");

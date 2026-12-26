@@ -44,6 +44,7 @@ public class PlexArtDreamService extends DreamService {
         if (renderer != null) {
             renderer.stop();
         }
+        DayDreamScreensaverHackBridge.onDayDreamStopped(getApplicationContext());
         super.onDreamingStopped();
     }
 

@@ -15,7 +15,16 @@ import static org.junit.Assert.assertTrue;
 public class DayDreamScreensaverHackBridgeTest {
 
     private final DayDreamScreensaverHackBridge.SessionHost host =
-            () -> true;
+            new DayDreamScreensaverHackBridge.SessionHost() {
+                @Override
+                public boolean hasOwnedNativePlaybackSession() {
+                    return true;
+                }
+
+                @Override
+                public void endPlaybackSessionFromDayDreamPause() {
+                }
+            };
 
     @After
     public void tearDown() {

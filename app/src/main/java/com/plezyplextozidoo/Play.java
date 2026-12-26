@@ -872,11 +872,14 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
         }
     }
 
-    @Override
-    protected void onStop()
+    private void registerDayDreamHackHost()
+    {
+        DayDreamScreensaverHackBridge.setHost(this);
+    }
+
+    private void unregisterDayDreamHackHost()
     {
         DayDreamScreensaverHackBridge.clearHost(this);
-        super.onStop();
     }
 
     @Override
@@ -885,7 +888,7 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
         super.onStart();
         if (awaitingPlaybackResult)
         {
-            DayDreamScreensaverHackBridge.setHost(this);
+            registerDayDreamHackHost();
         }
 
         if (awaitingPlaybackResult || handlingPlaybackResult || waitingForUpNext || upNextTriggered) {
@@ -921,6 +924,7 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
             if(PreferenceManager.getDefaultSharedPreferences(getApplicationContext()).getBoolean("useZidooPlayer", true))
             {
                 awaitingPlaybackResult = true;
+                registerDayDreamHackHost();
                 startActivityForResult(newIntent, 98);
                 if (!plexRatingKey.isEmpty() && !serverUrl.isEmpty() && !accessToken.isEmpty()) {
                     PlexApi.reportTimeline(serverUrl, accessToken, plexRatingKey, metadataKey,
@@ -1855,6 +1859,8 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
     }
 
     private void finishWithResult() {
+        unregisterDayDreamHackHost();
+        awaitingPlaybackResult = false;
         removeSkipOverlay();
         if (!plexRatingKey.isEmpty() && !serverUrl.isEmpty()) {
             Intent resultData = new Intent();
@@ -1875,6 +1881,7 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
             skipOverlay.destroy();
             skipOverlay = null;
         }
+        unregisterDayDreamHackHost();
         stopProgressPoller();
         super.onDestroy();
     }
@@ -1939,6 +1946,7 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
                             runOnUiThread(() -> {
                                 handlingPlaybackResult = false;
                                 awaitingPlaybackResult = true;
+                                registerDayDreamHackHost();
                                 buildZidooIntent(resolvedSmbPath, 0);
                                 startActivityForResult(newIntent, 98);
                                 startProgressPoller();
@@ -1950,6 +1958,7 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
                             runOnUiThread(() -> {
                                 handlingPlaybackResult = false;
                                 awaitingPlaybackResult = true;
+                                registerDayDreamHackHost();
                                 buildZidooIntent(resolvedSmbPath, 0);
                                 startActivityForResult(newIntent, 98);
                                 startProgressPoller();
@@ -1969,6 +1978,7 @@ public class Play extends AppCompatActivity implements DayDreamScreensaverHackBr
         }
 
         awaitingPlaybackResult = false;
+        unregisterDayDreamHackHost();
 
         if (handlingPlaybackResult) {
             Log.d("Play", "Ignoring stale Zidoo result");

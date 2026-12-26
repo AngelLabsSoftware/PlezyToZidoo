@@ -34,6 +34,15 @@ public final class DayDreamScreensaverHackBridge {
         }
     }
 
+    /** Test-only: whether a session host is still registered (e.g. after Play {@code onStop}). */
+    static boolean isHostRegisteredForTests() {
+        return host != null;
+    }
+
+    static SessionHost peekHostForTests() {
+        return host;
+    }
+
     static void updatePlaybackState(boolean sessionActive, boolean paused) {
         lastSessionActive = sessionActive;
         lastPaused = paused;

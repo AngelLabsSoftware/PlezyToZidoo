@@ -155,6 +155,10 @@ public class Play extends AppCompatActivity
     private volatile long pausedSinceElapsedMs = -1;
     /** True after Play-key dismiss until poll sees playing (or session ends). */
     private volatile boolean playbackScreensaverResumePending = false;
+    /** Overlay stays up through Zidoo teardown until Play finishes back to Plezy. */
+    private volatile boolean playbackScreensaverRetainUntilPlezyReturn = false;
+    /** Mid-title session end (screensaver hack) must not launch Up Next even if scrobble marks watched. */
+    private volatile boolean suppressUpNextForUserSessionEnd = false;
 
     private SkipOverlay skipOverlay;
     private PlaybackScreensaverOverlay playbackScreensaver;
@@ -463,15 +467,26 @@ public class Play extends AppCompatActivity
         }
         playbackScreensaver.setListener(new PlaybackScreensaverOverlay.Listener() {
             @Override
-            public void onDismissOnly() {
-                Log.d("Play", "Playback screensaver dismissed (stay paused)");
+            public boolean onDismissOnly() {
                 // Reset BEFORE any poll / queued show can re-evaluate eligibility.
                 resetPlaybackScreensaverIdleTimer("overlay_dismiss_only");
+                if (ScreensaverBlackScreenHack.isEnabled(getApplicationContext())) {
+                    Log.d("Play", "Playback screensaver dismissed (end session, retain overlay)");
+                    ScreensaverDiag.log("dismiss_only_callback",
+                            "pausedSinceElapsedMs=" + pausedSinceElapsedMs,
+                            "active=" + zidooPlaybackActive,
+                            "pos=" + lastKnownPositionMs,
+                            "note=hack_end_session");
+                    endOwnedPlaybackFromScreensaverHack();
+                    return true;
+                }
+                Log.d("Play", "Playback screensaver dismissed (stay paused)");
                 ScreensaverDiag.log("dismiss_only_callback",
                         "pausedSinceElapsedMs=" + pausedSinceElapsedMs,
                         "active=" + zidooPlaybackActive,
                         "pos=" + lastKnownPositionMs,
                         "note=pause_timer_reset_on_dismiss");
+                return false;
             }
 
             @Override
@@ -545,6 +560,9 @@ public class Play extends AppCompatActivity
 
     private void hidePlaybackScreensaver()
     {
+        if (playbackScreensaverRetainUntilPlezyReturn) {
+            return;
+        }
         if (playbackScreensaver != null)
         {
             playbackScreensaver.hide();
@@ -555,11 +573,79 @@ public class Play extends AppCompatActivity
     {
         pausedSinceElapsedMs = -1;
         playbackScreensaverResumePending = false;
+        playbackScreensaverRetainUntilPlezyReturn = false;
         if (playbackScreensaver != null)
         {
             playbackScreensaver.destroy();
             playbackScreensaver = null;
         }
+    }
+
+    /**
+     * Black-screen hack: close native player like a normal exit so Plex progress is saved.
+     * Artwork overlay remains until {@link #finishWithResult()} / destroy.
+     */
+    private void endOwnedPlaybackFromScreensaverHack() {
+        if (upNextTriggered || waitingForUpNext || handlingPlaybackResult) {
+            Log.d("Play", "Screensaver hack end ignored (already completing)");
+            return;
+        }
+        playbackScreensaverRetainUntilPlezyReturn = true;
+        suppressUpNextForUserSessionEnd = true;
+        stopProgressPoller("screensaver_hack_dismiss");
+        runOnUiThread(() -> {
+            try {
+                finishActivity(98);
+            } catch (Exception e) {
+                Log.w("Play", "Screensaver hack finishActivity failed: " + e.getMessage());
+                completePlaybackExitAfterScreensaverHack();
+            }
+        });
+    }
+
+    private void completePlaybackExitAfterScreensaverHack() {
+        if (handlingPlaybackResult) {
+            return;
+        }
+        handlingPlaybackResult = true;
+        playbackScreensaverRetainUntilPlezyReturn = true;
+        suppressUpNextForUserSessionEnd = true;
+        stopProgressPoller("screensaver_hack_fallback");
+
+        if (plexRatingKey.isEmpty() || serverUrl.isEmpty() || accessToken.isEmpty() || zdmc) {
+            handlingPlaybackResult = false;
+            suppressUpNextForUserSessionEnd = false;
+            finishWithResult();
+            return;
+        }
+
+        long reportPosition = lastKnownPositionMs;
+        long effectiveDurationMs = durationMs > 0 ? durationMs
+                : (lastKnownDurationMs > 0 ? lastKnownDurationMs : 0);
+        resultPositionMs = resolveResultPositionMs(originalRatingKey, plexRatingKey, reportPosition,
+                effectiveDurationMs, resultPositionMs);
+
+        PlexApi.reportPlaybackStopped(serverUrl, accessToken, plexRatingKey, metadataKey,
+                reportPosition, effectiveDurationMs, new PlexApi.SimpleCallback() {
+            @Override
+            public void onSuccess(String msg) {
+                handlingPlaybackResult = false;
+                suppressUpNextForUserSessionEnd = false;
+                runOnUiThread(() -> finishWithResult());
+            }
+
+            @Override
+            public void onError(String error) {
+                handlingPlaybackResult = false;
+                suppressUpNextForUserSessionEnd = false;
+                runOnUiThread(() -> {
+                    Toast.makeText(getApplicationContext(),
+                            "Couldn't update progress or watched status",
+                            Toast.LENGTH_LONG).show();
+                    finishWithResult();
+                });
+            }
+        });
     }
 
     /**
@@ -2272,11 +2358,13 @@ public class Play extends AppCompatActivity
                 effectiveDurationMs, resultPositionMs);
 
         final long reportPosition = finalPositionMs;
+        final boolean skipUpNext = suppressUpNextForUserSessionEnd;
+        suppressUpNextForUserSessionEnd = false;
         PlexApi.reportPlaybackStopped(serverUrl, accessToken, plexRatingKey, metadataKey,
                 reportPosition, effectiveDurationMs, new PlexApi.SimpleCallback() {
             @Override
             public void onSuccess(String msg) {
-                if (PlexApi.isWatched(reportPosition, effectiveDurationMs)) {
+                if (!skipUpNext && PlexApi.isWatched(reportPosition, effectiveDurationMs)) {
                     Log.d("Play", "Marked as watched / scrobbled");
                     if (!seriesRatingKey.isEmpty() && !seasonRatingKey.isEmpty()) {
                         launchUpNext();

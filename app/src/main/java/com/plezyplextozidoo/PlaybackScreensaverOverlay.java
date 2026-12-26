@@ -20,8 +20,12 @@ import android.widget.FrameLayout;
 public class PlaybackScreensaverOverlay {
 
     public interface Listener {
-        /** D-pad / Select / Back — remove overlay only; leave Zidoo paused. */
-        void onDismissOnly();
+        /**
+         * D-pad / Select / Back dismiss without resume.
+         *
+         * @return {@code true} to keep the overlay attached (caller ends the playback session).
+         */
+        boolean onDismissOnly();
 
         /** Play — remove overlay and resume Zidoo once (caller issues a single resume). */
         void onDismissAndResume();
@@ -280,14 +284,18 @@ public class PlaybackScreensaverOverlay {
         }
         dismissIssued = true;
         // Notify listener first so Play resets the idle timer BEFORE hide / poll / queued show.
+        boolean retainOverlay = false;
         Listener l = listener;
         if (l != null) {
-            l.onDismissOnly();
+            retainOverlay = l.onDismissOnly();
         }
         ScreensaverDiag.log("overlay_dismiss_only",
+                "retain=" + retainOverlay,
                 "gate=" + ZidooPlaybackDreamGate.shouldSuppressSystemDream());
         ScreensaverDiag.logDisplaySnapshot(appContext, "overlay_dismiss_only_display");
-        hideInternal("dismiss_only");
+        if (!retainOverlay) {
+            hideInternal("dismiss_only");
+        }
     }
 
     private void dismissAndResumeOnce() {

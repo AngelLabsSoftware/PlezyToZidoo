@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 
-public class Play extends AppCompatActivity
+public class Play extends AppCompatActivity implements DayDreamScreensaverHackBridge.SessionHost
 {
     private static final int UP_NEXT_REQUEST_CODE = 99;
 
@@ -129,6 +129,8 @@ public class Play extends AppCompatActivity
     private volatile long pendingAppSkipSetAtWallMs = 0;
     private volatile long lastPollPositionMs = -1;
     private volatile boolean zidooPlaybackActive = false;
+    /** Mid-title DayDream hack exit must not show Up Next even if scrobble marks watched. */
+    private volatile boolean suppressUpNextForUserSessionEnd = false;
 
     private SkipOverlay skipOverlay;
 
@@ -870,10 +872,24 @@ public class Play extends AppCompatActivity
         }
     }
 
+    private void registerDayDreamHackHost()
+    {
+        DayDreamScreensaverHackBridge.setHost(this);
+    }
+
+    private void unregisterDayDreamHackHost()
+    {
+        DayDreamScreensaverHackBridge.clearHost(this);
+    }
+
     @Override
     protected void onStart()
     {
         super.onStart();
+        if (awaitingPlaybackResult)
+        {
+            registerDayDreamHackHost();
+        }
 
         if (awaitingPlaybackResult || handlingPlaybackResult || waitingForUpNext || upNextTriggered) {
             Log.d("Play", "onStart: skipping re-init");
@@ -908,6 +924,7 @@ public class Play extends AppCompatActivity
             if(PreferenceManager.getDefaultSharedPreferences(getApplicationContext()).getBoolean("useZidooPlayer", true))
             {
                 awaitingPlaybackResult = true;
+                registerDayDreamHackHost();
                 startActivityForResult(newIntent, 98);
                 if (!plexRatingKey.isEmpty() && !serverUrl.isEmpty() && !accessToken.isEmpty()) {
                     PlexApi.reportTimeline(serverUrl, accessToken, plexRatingKey, metadataKey,
@@ -1162,6 +1179,160 @@ public class Play extends AppCompatActivity
         return lastPollPositionMs >= 0 && currentPositionMs == lastPollPositionMs;
     }
 
+    static boolean isZidooPaused(Integer statusCode, String statusText,
+                                 long lastPollPositionMs, long currentPositionMs)
+    {
+        if (statusText != null && !statusText.isEmpty())
+        {
+            String s = statusText.trim().toLowerCase(Locale.ENGLISH);
+            if (s.contains("pause")) return true;
+            if (s.contains("play")) return false;
+        }
+        if (statusCode != null)
+        {
+            if (statusCode == 2 || statusCode == 3) return true;
+            if (statusCode == 1) return false;
+        }
+        return isPlayerPaused(lastPollPositionMs, currentPositionMs);
+    }
+
+    /** Used when system DayDream ends; does not start the progress poller. */
+    static boolean queryZidooPausedFromLocalApi()
+    {
+        try
+        {
+            okhttp3.Request request = new okhttp3.Request.Builder()
+                    .url("http://127.0.0.1:9529/ZidooVideoPlay/getPlayStatus")
+                    .build();
+            try (okhttp3.Response response = getLocalClient().newCall(request).execute())
+            {
+                if (!response.isSuccessful() || response.body() == null)
+                {
+                    return false;
+                }
+                com.google.gson.JsonObject root = com.google.gson.JsonParser.parseString(
+                        response.body().string()).getAsJsonObject();
+                if (!root.has("video"))
+                {
+                    return false;
+                }
+                com.google.gson.JsonObject video = root.getAsJsonObject("video");
+                String path = video.has("path") ? video.get("path").getAsString() : null;
+                if (path == null || path.trim().isEmpty())
+                {
+                    return false;
+                }
+                Integer statusCode = null;
+                String statusText = null;
+                if (video.has("status"))
+                {
+                    try
+                    {
+                        if (video.get("status").isJsonPrimitive()
+                                && video.get("status").getAsJsonPrimitive().isNumber())
+                        {
+                            statusCode = video.get("status").getAsInt();
+                        }
+                        else
+                        {
+                            statusText = video.get("status").getAsString();
+                        }
+                    }
+                    catch (Exception ignored)
+                    {
+                    }
+                }
+                long pos = video.has("currentPosition")
+                        ? video.get("currentPosition").getAsLong() : -1;
+                return isZidooPaused(statusCode, statusText, pos, pos);
+            }
+        }
+        catch (Exception e)
+        {
+            Log.w("Play", "queryZidooPausedFromLocalApi failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    @Override
+    public boolean hasOwnedNativePlaybackSession()
+    {
+        return awaitingPlaybackResult && !handlingPlaybackResult && !zdmc;
+    }
+
+    @Override
+    public void endPlaybackSessionFromDayDreamPause()
+    {
+        if (upNextTriggered || waitingForUpNext || handlingPlaybackResult)
+        {
+            return;
+        }
+        if (!ScreensaverBlackScreenHack.isEnabled(getApplicationContext()))
+        {
+            return;
+        }
+        suppressUpNextForUserSessionEnd = true;
+        stopProgressPoller();
+        runOnUiThread(() -> {
+            try
+            {
+                finishActivity(98);
+            }
+            catch (Exception e)
+            {
+                Log.w("Play", "DayDream hack finishActivity failed: " + e.getMessage());
+                completePlaybackExitAfterDayDreamHack();
+            }
+        });
+    }
+
+    private void completePlaybackExitAfterDayDreamHack()
+    {
+        if (handlingPlaybackResult)
+        {
+            return;
+        }
+        handlingPlaybackResult = true;
+        suppressUpNextForUserSessionEnd = true;
+        stopProgressPoller();
+
+        if (plexRatingKey.isEmpty() || serverUrl.isEmpty() || accessToken.isEmpty() || zdmc)
+        {
+            handlingPlaybackResult = false;
+            suppressUpNextForUserSessionEnd = false;
+            finishWithResult();
+            return;
+        }
+
+        long reportPosition = lastKnownPositionMs;
+        long effectiveDurationMs = durationMs > 0 ? durationMs
+                : (lastKnownDurationMs > 0 ? lastKnownDurationMs : 0);
+        resultPositionMs = resolveResultPositionMs(originalRatingKey, plexRatingKey, reportPosition,
+                effectiveDurationMs, resultPositionMs);
+
+        PlexApi.reportPlaybackStopped(serverUrl, accessToken, plexRatingKey, metadataKey,
+                reportPosition, effectiveDurationMs, new PlexApi.SimpleCallback() {
+            @Override
+            public void onSuccess(String msg) {
+                handlingPlaybackResult = false;
+                suppressUpNextForUserSessionEnd = false;
+                runOnUiThread(() -> finishWithResult());
+            }
+
+            @Override
+            public void onError(String error) {
+                handlingPlaybackResult = false;
+                suppressUpNextForUserSessionEnd = false;
+                runOnUiThread(() -> {
+                    Toast.makeText(getApplicationContext(),
+                            "Couldn't update progress or watched status",
+                            Toast.LENGTH_LONG).show();
+                    finishWithResult();
+                });
+            }
+        });
+    }
+
     protected void buildZidooIntent(String path, int viewOffset)
     {
         newIntent = new Intent(Intent.ACTION_VIEW);
@@ -1371,9 +1542,12 @@ public class Play extends AppCompatActivity
                                     long currentPositionMs = video.get("currentPosition").getAsLong();
                                     lastKnownPositionMs = currentPositionMs;
 
-                                    boolean playerPaused = isPlayerPaused(lastPollPositionMs, currentPositionMs);
+                                    boolean playerPaused = isZidooPaused(statusCode, statusText,
+                                            lastPollPositionMs, currentPositionMs);
                                     zidooPlaybackActive = isZidooPlaybackActive(statusCode, statusText,
                                             nowPlayingPath, true);
+                                    DayDreamScreensaverHackBridge.updatePlaybackState(
+                                            zidooPlaybackActive, playerPaused);
 
                                     // Report timeline to Plex ~every 10s
                                     long nowWall = System.currentTimeMillis();
@@ -1450,6 +1624,7 @@ public class Play extends AppCompatActivity
                                     lastPollPositionMs = currentPositionMs;
                                 } else if (!isZidooPlaybackActive(statusCode, statusText, nowPlayingPath, false)) {
                                     zidooPlaybackActive = false;
+                                    DayDreamScreensaverHackBridge.updatePlaybackState(false, false);
                                     runOnUiThread(this::removeSkipOverlay);
                                 }
                             }
@@ -1684,6 +1859,8 @@ public class Play extends AppCompatActivity
     }
 
     private void finishWithResult() {
+        unregisterDayDreamHackHost();
+        awaitingPlaybackResult = false;
         removeSkipOverlay();
         if (!plexRatingKey.isEmpty() && !serverUrl.isEmpty()) {
             Intent resultData = new Intent();
@@ -1704,6 +1881,7 @@ public class Play extends AppCompatActivity
             skipOverlay.destroy();
             skipOverlay = null;
         }
+        unregisterDayDreamHackHost();
         stopProgressPoller();
         super.onDestroy();
     }
@@ -1768,6 +1946,7 @@ public class Play extends AppCompatActivity
                             runOnUiThread(() -> {
                                 handlingPlaybackResult = false;
                                 awaitingPlaybackResult = true;
+                                registerDayDreamHackHost();
                                 buildZidooIntent(resolvedSmbPath, 0);
                                 startActivityForResult(newIntent, 98);
                                 startProgressPoller();
@@ -1779,6 +1958,7 @@ public class Play extends AppCompatActivity
                             runOnUiThread(() -> {
                                 handlingPlaybackResult = false;
                                 awaitingPlaybackResult = true;
+                                registerDayDreamHackHost();
                                 buildZidooIntent(resolvedSmbPath, 0);
                                 startActivityForResult(newIntent, 98);
                                 startProgressPoller();
@@ -1798,6 +1978,7 @@ public class Play extends AppCompatActivity
         }
 
         awaitingPlaybackResult = false;
+        unregisterDayDreamHackHost();
 
         if (handlingPlaybackResult) {
             Log.d("Play", "Ignoring stale Zidoo result");
@@ -1834,11 +2015,13 @@ public class Play extends AppCompatActivity
                 effectiveDurationMs, resultPositionMs);
 
         final long reportPosition = finalPositionMs;
+        final boolean skipUpNext = suppressUpNextForUserSessionEnd;
+        suppressUpNextForUserSessionEnd = false;
         PlexApi.reportPlaybackStopped(serverUrl, accessToken, plexRatingKey, metadataKey,
                 reportPosition, effectiveDurationMs, new PlexApi.SimpleCallback() {
             @Override
             public void onSuccess(String msg) {
-                if (PlexApi.isWatched(reportPosition, effectiveDurationMs)) {
+                if (!skipUpNext && PlexApi.isWatched(reportPosition, effectiveDurationMs)) {
                     Log.d("Play", "Marked as watched / scrobbled");
                     if (!seriesRatingKey.isEmpty() && !seasonRatingKey.isEmpty()) {
                         launchUpNext();
